@@ -1,4 +1,4 @@
-/* plrif.c: writing a program in Acorn's relocatable image format: see acorn-relocatable-image-format.md in ns32k-research */
+/* plrif.c: writing a program in Acorn's relocatable image format: see docs/acorn-relocatable-image-format.md */
 #include <string.h>
 #include "pl.h"
 

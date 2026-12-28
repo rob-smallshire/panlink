@@ -11,7 +11,7 @@ typedef unsigned int word;
 #define MOST_ALIGNMENT 10		/* 1024 bytes */
 #define MOST_LINKS 0x40000		/* of a module: what a displacement in an instruction can reach is far less */
 
-/* Commands of an object file: see acorn-object-format.md in ns32k-research */
+/* Commands of an object file */
 enum { AOF_HEADER = 1, AOF_END, AOF_FILE_END, AOF_AREA, AOF_SYMBOL, AOF_POSITION, AOF_STORE, AOF_REPEAT, AOF_LINK, AOF_CHECK,
 	AOF_RELOCATE, AOF_NOP, AOF_NOPS, AOF_COMMENT, AOF_SB, AOF_ENTRY, AOF_HANDLER, AOF_TYPES };
 #define AOF_MAGIC 0x32456250u

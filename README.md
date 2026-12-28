@@ -42,6 +42,11 @@ never adds a library by itself.
 - It doesn't write other formats than `-rif`, and the map isn't in the format of Acorn's.
 - Commands to check that modules agree (AOF command 10) are read, but not acted on. No object that we have seen uses them.
 
+## The format of programs
+
+[docs/acorn-relocatable-image-format.md](docs/acorn-relocatable-image-format.md) describes `-rif` files, enough to read, write and
+link them. `tools/readrif.py` reads and checks one, and `tools/handmade.py` makes some from that description alone.
+
 ## Tests
 
     make test
