@@ -2,9 +2,9 @@
 # Build panlink for Panos, build/panos/panlink.rif: PCC compiles it, and panlink itself links it.
 #
 # The cross-compiler is the release of PCC for Panos below, which goes to build/panos-pcc, or the one that
-# PANOS_PCC_DIRPATH names. The library matters for the speed: 0.9.2 is the first with a quick calloc and memcpy.
+# PANOS_PCC_DIRPATH names. A newer one makes panlink smaller and faster.
 set -eu
-version=0.9.2
+version=0.12.0
 cd "$(dirname "$0")/.."
 root_dirpath=$PWD
 make build/panlink
@@ -30,7 +30,7 @@ cd build/panos
 # Every file with a compiler of its own, at the same time
 pids=
 for c_filepath in ../../core/plaof.c ../../core/pllink.c ../../core/plrif.c ../../core/plmap.c ../../core/plrun.c ../../panos/*.c; do
-    "$PANOS_PCC_DIRPATH/bin/panos-pcc" --keep-registers "$c_filepath" & pids="$pids $!"
+    "$PANOS_PCC_DIRPATH/bin/panos-pcc" "$c_filepath" & pids="$pids $!"
 done
 for pid in $pids; do wait "$pid"; done
 cp "$PANOS_PCC_DIRPATH/lib/pcc.lib" .

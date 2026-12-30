@@ -77,12 +77,12 @@ and a hard disc, from typing the command to the next prompt:
 
 | Program | Size | Acorn's `link` 1.12 | panlink | |
 |---|---|---|---|---|
-| a small program in Pascal | 24 KB | 13.7 | 13.3 | 3% less |
-| a small program in FORTRAN | 13 KB | 17.7 | 15.2 | 14% less |
-| a small program in C, with PCC's library | 36 KB | 22.9 | 21.5 | 6% less |
-| PCC's preprocessor | 81 KB | 30.7 | 30.1 | 2% less |
-| MicroPython's core | 294 KB | 100.8, with `-biglink` | 61.6 | 39% less |
-| MicroPython with more modules | 453 KB | 154.7, with `-biglink` | 81.4 | 47% less |
+| a small program in Pascal | 24 KB | 13.7 | 12.9 | 6% less |
+| a small program in FORTRAN | 13 KB | 17.7 | 14.6 | 18% less |
+| a small program in C, with PCC's library | 36 KB | 22.9 | 20.8 | 9% less |
+| PCC's preprocessor | 81 KB | 30.7 | 29.0 | 6% less |
+| MicroPython's core | 294 KB | 100.8, with `-biglink` | 58.2 | 42% less |
+| MicroPython with more modules | 453 KB | 154.7, with `-biglink` | 76.6 | 50% less |
 
 About six seconds of each go to loading the linker, which is 82 KB, and Acorn's 74 KB. The times are of a machine emulated by Beebium.
 Neither linker has been timed on a real one.
