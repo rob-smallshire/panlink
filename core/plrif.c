@@ -1,4 +1,5 @@
 /* plrif.c: writing a program in Acorn's relocatable image format: see docs/acorn-relocatable-image-format.md */
+#include <stdio.h>
 #include <string.h>
 #include "pl.h"
 
@@ -6,18 +7,14 @@
 #define MAGIC 0x22331480u
 #define NO_STATIC_BASE 0x876543		/* what Acorn's linker gives a module that doesn't say */
 
-struct place {
-	int kind;
-	word at;		/* in its section */
-	int section;
-};
-
-static struct place *places;
-static word place_count, place_room;
-static word counts[8];
-
-static struct value *links;		/* of all the modules */
-static struct value *bases;		/* the static base of each entry of the module table */
+/* The program's parts, in the order of the file. Each is made on its own, as Panos may not have the memory for two copies */
+static byte *module_kinds, *link_kinds, *module_table;
+static word *places;			/* what is relocated: see add_place */
+static word place_count;
+static byte *memory[6];			/* the contents of three sections: PURE, READONLY and WRITEABLE */
+static word sizes[6];			/* their sizes in the file */
+static word counts[8];			/* of the places, by kind */
+static word link_start;			/* where the link tables are, in READONLY */
 
 /* ---- Deferred names ---- */
 
@@ -34,7 +31,7 @@ static word name_at(name_t name)
 	struct text *t;
 
 	for (t = texts; t; t = t->next)
-		if (t->name[0] == name[0] && memcmp(t->name, name, name[0] + 1) == 0)
+		if (t->name == name)
 			return t->at;
 	t = *last_text = get_memory(sizeof *t);
 	last_text = &t->next;
@@ -67,120 +64,147 @@ static void set_word(byte *p, word n)
 	p[3] = n >> 24 & 255;
 }
 
+static void set_kind(byte *table, word index, int kind)
+{
+	int shift = (index & 1) * 4;
+
+	table[index / 2] = (table[index / 2] & ~(15 << shift)) | kind << shift;
+}
+
+/* In one word: the kind from bit 28, the section in bit 27, and where it is in that */
+#define PLACE_KIND(p) ((p) >> 28)
+#define PLACE_SECTION(p) ((p) >> 27 & 1 ? WRITEABLE : READONLY)
+#define PLACE_AT(p) ((p) & 0x7FFFFFF)
+
 static void add_place(int section, word at, int kind)
 {
-	struct place *new;
-
-	if (place_count == place_room) {
-		place_room = place_room ? place_room * 2 : 256;
-		new = get_memory(place_room * sizeof *places);
-		if (place_count)
-			memcpy(new, places, place_count * sizeof *places);
-		places = new;
-	}
-	places[place_count].kind = kind;
-	places[place_count].section = section;
-	places[place_count++].at = at;
+	places[place_count++] = (word)kind << 28 | (word)(section == WRITEABLE) << 27 | at;
 	counts[kind]++;
 }
 
+static void set_link(word index, const struct value *v)
+{
+	set_word(memory[READONLY] + link_start + 4 * index, v->word);
+	set_kind(link_kinds, index, v->kind);
+}
+
 /* The static base, for each entry of a module with more than one */
-static void set_base(struct module *m, struct reader *r)
+static void set_base(struct module *m)
 {
 	struct reference ref;
 	struct value v;
-	int i;
+	int i, entry;
 
-	ref.mode = rd_byte(r);
-	ref.area = ref.mode == REF_AREA ? (int)rd_disp(r) : 0;
-	ref.offset = rd_signed(r);
-	ref.module = ref.name = NULL;
-	if (ref.mode == REF_ADDRESS) {
-		ref.module = rd_name(r);
-		ref.name = rd_name(r);
-	} else if (ref.mode != REF_CONSTANT && ref.mode != REF_AREA)
-		rd_bad(r, "a static base is of an unknown kind");
+	rd_sb(&ref);
+	if (ref.mode != REF_CONSTANT && ref.mode != REF_AREA && ref.mode != REF_ADDRESS)
+		rd_bad("a static base is of an unknown kind");
 	evaluate(m, &ref, &v);
 	name_value(&v);
-	for (i = 0; i < m->entries; i++)
-		bases[m->number - 1 + i] = v;
+	for (i = 0; i < m->entries; i++) {
+		entry = m->number - 1 + i;
+		set_word(module_table + 16 * entry, v.word);
+		set_kind(module_kinds, 4 * entry, v.kind);
+	}
 }
 
-static void add_contents(struct module *m, byte *const memory[])
+static void add_contents(struct module *m)
 {
-	struct reader r;
 	struct reference ref;
 	struct value v;
 	struct area *a = NULL;
-	const byte *data;
+	byte *to;
 	word at = 0, length, repeat, i;
 	int command, n;
 
-	rd_open(&r, m);
-	while ((command = rd_byte(&r)) != AOF_END) {
+	rd_open(m);
+	while ((command = rd_byte()) != AOF_END) {
 		switch (command) {
 		case AOF_POSITION:
-			n = rd_disp(&r);
-			a = area_of(m, &r, n);
-			at = rd_disp(&r);
+			n = rd_disp();
+			a = area_of(m, n);
+			at = rd_disp();
 			if (at > a->size)
-				rd_bad(&r, "a place is outside its area");
+				rd_bad("a place is outside its area");
 			break;
 		case AOF_STORE:
 		case AOF_REPEAT:
 		case AOF_RELOCATE:
 			if (a == NULL)
-				a = area_of(m, &r, 1);
-			repeat = command == AOF_REPEAT ? rd_disp(&r) : 1;
-			data = NULL;
+				a = area_of(m, 1);
+			repeat = command == AOF_REPEAT ? rd_disp() : 1;
 			length = 4;
 			if (command == AOF_RELOCATE)
-				rd_reference(&r, &ref);
+				rd_reference(&ref);
 			else
-				data = rd_bytes(&r, &length);
+				length = rd_disp();
 			if (length && repeat > (a->size - at) / length)
-				rd_bad(&r, "there is more in an area than its size");
+				rd_bad("there is more in an area than its size");
 			if (a->block->section == UNINITIALISED)
-				rd_bad(&r, "there is something in an area without contents");
-			if (data == NULL) {
+				rd_bad("there is something in an area without contents");
+			to = memory[a->block->section] + a->block->offset + a->offset + at;
+			if (command == AOF_RELOCATE) {
 				evaluate(m, &ref, &v);
 				name_value(&v);
 				if (v.kind != CONSTANT) {
 					if (a->block->section == PURE)
-						rd_bad(&r, "an address is in an area that may not have one");
+						rd_bad("an address is in an area that may not have one");
 					add_place(a->block->section, a->block->offset + a->offset + at, v.kind);
 				}
-				set_word(memory[a->block->section] + a->block->offset + a->offset + at, v.word);
-				at += 4;
-			} else
-				for (i = 0; i < repeat; i++) {
-					memcpy(memory[a->block->section] + a->block->offset + a->offset + at, data, length);
-					at += length;
-				}
+				set_word(to, v.word);
+			} else if (repeat == 0)
+				rd_into(NULL, length);
+			else {
+				rd_into(to, length);
+				if (length)
+					for (i = 1; i < repeat; i++)
+						memcpy(to + i * length, to, length);
+			}
+			at += repeat * length;
 			break;
 		case AOF_LINK:
-			n = rd_signed(&r);
-			rd_reference(&r, &ref);
+			n = rd_signed();
+			rd_reference(&ref);
 			if (m->code >= 0) {
-				evaluate(m, &ref, &links[m->link_base + n]);
-				name_value(&links[m->link_base + n]);
+				evaluate(m, &ref, &v);
+				name_value(&v);
+				set_link(m->link_base + n, &v);
 			}
 			break;
 		case AOF_HANDLER:
+			memset(&ref, 0, sizeof ref);
 			ref.mode = REF_LOCAL;
-			ref.offset = rd_disp(&r);
-			if (m->code >= 0)
-				evaluate(m, &ref, &links[m->link_base - 1]);
+			ref.offset = rd_disp();
+			if (m->code >= 0) {
+				evaluate(m, &ref, &v);
+				set_link(m->link_base - 1, &v);
+			}
 			break;
 		case AOF_SB:
 			if (m->code >= 0)
-				set_base(m, &r);
+				set_base(m);
 			else
-				rd_skip(&r, command);
+				rd_skip(command);
 			break;
 		default:
-			rd_skip(&r, command);
+			rd_skip(command);
 		}
+	}
+}
+
+/* Its entries in the module table, but for the static base */
+static void set_entries(const struct module *m)
+{
+	const struct area *code = &m->areas[m->code];
+	word entry;
+	int n;
+
+	for (n = 0; n < m->entries; n++) {
+		entry = m->number - 1 + n;
+		set_word(module_table + 16 * entry, NO_STATIC_BASE);
+		set_word(module_table + 16 * entry + 4, link_start + 4 * m->link_base);
+		set_word(module_table + 16 * entry + 8, code->block->offset + code->offset + ((word)n << 16));
+		set_kind(module_kinds, 4 * entry + 1, READONLY);
+		set_kind(module_kinds, 4 * entry + 2, code->block->section);
 	}
 }
 
@@ -191,86 +215,94 @@ static word round_16(word n)
 	return (n + 15) & ~15u;
 }
 
-static void set_kind(byte *table, word index, int kind)
+static word module_kinds_size(void)
 {
-	table[index / 2] |= kind << (index & 1) * 4;
+	return (module_count + 1) / 2 * 4;
 }
 
-byte *make_image(size_t *length)
+static word link_kinds_size(void)
 {
-	byte *memory[6], *image, *p, *start[6];
-	word i, pure = round_16(sections[PURE]), link_start = (sections[READONLY] + 3) & ~3u;
-	word readonly = round_16(link_start + 4 * link_count), writeable = round_16(sections[WRITEABLE]);
-	word module_kinds = (module_count + 1) / 2 * 4, link_kinds = (link_count + 7) / 8 * 4, prefix, *next_place;
+	return (link_count + 7) / 8 * 4;
+}
+
+void make_image(void)
+{
 	struct module *m;
-	struct text *t;
-	int kind, n;
+	word relocations = 0;
+	int section;
 
 	if (module_count > 4096)
 		fatal("the program has %d modules, and Panos can't have more than 4096", module_count);
-	memory[PURE] = get_memory(pure + readonly + writeable + 1);
-	memory[READONLY] = memory[PURE] + pure;
-	memory[WRITEABLE] = memory[READONLY] + readonly;
-	links = get_memory(link_count * sizeof *links + 1);
-	bases = get_memory(module_count * sizeof *bases + 1);
-	for (n = 0; n < module_count; n++)
-		bases[n].word = NO_STATIC_BASE;
-	name_at((name_t)"");		/* so that no name is at 0 */
+	link_start = (sections[READONLY] + 3) & ~3u;
+	sizes[PURE] = round_16(sections[PURE]);
+	sizes[READONLY] = round_16(link_start + 4 * link_count);
+	sizes[WRITEABLE] = round_16(sections[WRITEABLE]);
+	for (section = PURE; section <= WRITEABLE; section++)
+		memory[section] = get_memory(sizes[section]);
+	module_kinds = get_memory(module_kinds_size());
+	link_kinds = get_memory(link_kinds_size());
+	module_table = get_memory(16 * module_count);
 	for (m = modules; m; m = m->next)
 		if (m->loaded && !(m->flags & MOD_DEFERRED))
-			add_contents(m, memory);
-	if (errors)
-		return NULL;
-	for (i = 0; i < link_count; i++)
-		set_word(memory[READONLY] + link_start + 4 * i, links[i].word);
-
-	prefix = HEADER_SIZE + module_kinds + link_kinds + 4 * place_count + names_size + 16 * module_count;
-	*length = prefix + pure + readonly + writeable;
-	image = get_memory(*length);
-	set_word(image, MAGIC);
-	set_word(image + 4, descriptor(entry_symbol.module, entry_symbol.offset));
-	set_word(image + 8, module_count);
-	set_word(image + 12, link_count);
-	for (kind = 1; kind <= 7; kind++)
-		set_word(image + 12 + 4 * kind, counts[kind]);
-	set_word(image + 44, names_size);
-	set_word(image + 48, sections[PURE]);
-	set_word(image + 52, link_start);
-	set_word(image + 56, sections[WRITEABLE]);
-	set_word(image + 60, sections[UNINITIALISED]);
-
-	p = image + HEADER_SIZE + module_kinds;
-	for (i = 0; i < link_count; i++)
-		set_kind(p, i, links[i].kind);
-	p += link_kinds;
-
-	/* the places, a list for each kind. They are found in the order of the modules, which is that of the areas in a block */
-	start[PURE] = image + prefix;
-	start[READONLY] = start[PURE] + pure;
-	start[WRITEABLE] = start[READONLY] + readonly;
-	next_place = get_memory(8 * sizeof *next_place);
-	for (kind = 2; kind <= 7; kind++)
-		next_place[kind] = next_place[kind - 1] + counts[kind - 1];
-	for (i = 0; i < place_count; i++)
-		set_word(p + 4 * next_place[places[i].kind]++, start[places[i].section] - image + places[i].at);
-	p += 4 * place_count;
-
-	for (t = texts; t; t = t->next)
-		memcpy(p + 4 * t->at, t->name, t->name[0] + 1);
-	p += names_size;
+			relocations += m->relocations;
+	places = get_memory(relocations * sizeof *places);
+	name_at(intern((const byte *)""));	/* so that no name is at 0 */
 	for (m = modules; m; m = m->next)
-		if (m->loaded && m->number)
-			for (n = 0; n < m->entries; n++) {
-				const struct area *code = &m->areas[m->code];
-				int entry = m->number - 1 + n;
+		if (m->loaded && !(m->flags & MOD_DEFERRED)) {
+			if (m->number)
+				set_entries(m);
+			add_contents(m);
+		}
+}
 
-				set_word(p + 16 * entry, bases[entry].word);
-				set_word(p + 16 * entry + 4, link_start + 4 * m->link_base);
-				set_word(p + 16 * entry + 8, code->block->offset + code->offset + ((word)n << 16));
-				set_kind(image + HEADER_SIZE, 4 * entry, bases[entry].kind);
-				set_kind(image + HEADER_SIZE, 4 * entry + 1, READONLY);
-				set_kind(image + HEADER_SIZE, 4 * entry + 2, code->block->section);
-			}
-	memcpy(image + prefix, memory[PURE], pure + readonly + writeable);
-	return image;
+static void write_word(word n, FILE *stream)
+{
+	byte bytes[4];
+
+	set_word(bytes, n);
+	fwrite(bytes, 1, 4, stream);
+}
+
+void write_image(void *to)
+{
+	FILE *stream = to;
+	byte header[HEADER_SIZE], padded[260];
+	struct text *t;
+	word i, start[6];
+	int kind, section;
+
+	start[PURE] = HEADER_SIZE + module_kinds_size() + link_kinds_size() + 4 * place_count + names_size + 16 * module_count;
+	start[READONLY] = start[PURE] + sizes[PURE];
+	start[WRITEABLE] = start[READONLY] + sizes[READONLY];
+
+	memset(header, 0, sizeof header);
+	set_word(header, MAGIC);
+	set_word(header + 4, descriptor(entry_symbol.module, entry_symbol.offset));
+	set_word(header + 8, module_count);
+	set_word(header + 12, link_count);
+	for (kind = 1; kind <= 7; kind++)
+		set_word(header + 12 + 4 * kind, counts[kind]);
+	set_word(header + 44, names_size);
+	set_word(header + 48, sections[PURE]);
+	set_word(header + 52, link_start);
+	set_word(header + 56, sections[WRITEABLE]);
+	set_word(header + 60, sections[UNINITIALISED]);
+	fwrite(header, 1, HEADER_SIZE, stream);
+	fwrite(module_kinds, 1, module_kinds_size(), stream);
+	fwrite(link_kinds, 1, link_kinds_size(), stream);
+
+	/* A list for each kind. They were found in the order of the modules, which is that of the areas in a block */
+	for (kind = 1; kind <= 7; kind++)
+		for (i = 0; counts[kind] && i < place_count; i++)
+			if (PLACE_KIND(places[i]) == (word)kind)
+				write_word(start[PLACE_SECTION(places[i])] + PLACE_AT(places[i]), stream);
+
+	for (t = texts; t; t = t->next) {
+		memset(padded, 0, sizeof padded);
+		memcpy(padded, t->name, t->name[0] + 1);
+		fwrite(padded, 1, (t->name[0] + 4) & ~3u, stream);
+	}
+	fwrite(module_table, 16, module_count, stream);
+	for (section = PURE; section <= WRITEABLE; section++)
+		fwrite(memory[section], 1, sizes[section], stream);
 }

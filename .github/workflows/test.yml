@@ -1,10 +1,14 @@
-# The tests in acorn/ need Acorn's libraries, and so don't run here.
+# Test panlink on modern computers and on Panos, and make the downloads that release.yml publishes, each of which is tested here.
+#
+# The tests in acorn/ need Acorn's libraries, and so don't run here. But on Panos, Acorn's own linker links panlink too, and
+# the program must be the same.
 name: Test
 
 on:
   push:
     branches: [master]
   pull_request:
+  workflow_call:        # by release.yml
   workflow_dispatch:
 
 permissions:
@@ -12,6 +16,7 @@ permissions:
 
 jobs:
   test:
+    name: Test on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -24,4 +29,112 @@ jobs:
         with:
           version: "0.12.3"
           enable-cache: false
+      # With checks of memory and arithmetic
       - run: make WARNINGS="-std=c89 -pedantic -Wall -Wextra -Werror" test
+
+  programs:
+    name: Program for ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-universal, os: macos-latest }
+          - { name: windows-amd64, os: windows-latest, msvc: amd64 }
+          - { name: windows-arm64, os: windows-11-arm, msvc: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      PANLINK_PROGRAM: ${{ startsWith(matrix.name, 'windows') && 'panlink.exe' || 'panlink' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v8.0.0
+        with:
+          version: "0.12.3"
+          enable-cache: false
+
+      - name: Build it for Linux
+        # Static, so that it runs on any distribution. In Alpine, whose compiler and C library are for any x86-64
+        # processor: those of the runner's Ubuntu may be for x86-64-v3, which older ones can't run.
+        if: runner.os == 'Linux'
+        run: >
+          docker run --rm -v "$PWD:/src" -w /src alpine:3.22 sh -c
+          "apk add -q gcc musl-dev &&
+          gcc -std=c89 -pedantic -Wall -Wextra -Werror -O2 -static -s -o panlink core/*.c"
+
+      - name: Build it for macOS
+        if: runner.os == 'macOS'
+        run: >
+          cc -std=c89 -pedantic -Wall -Wextra -Werror -O2 -arch x86_64 -arch arm64 -mmacosx-version-min=11.0
+          -o panlink core/*.c
+
+      - name: Build it for Windows
+        # /MT, so that it needs no runtime library to be installed.
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.msvc }}
+          cl /nologo /O2 /MT /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:panlink.exe core\*.c
+
+      - name: Test it
+        shell: bash
+        run: uv run --no-project --with pytest python -m pytest -q tests
+
+      - name: Package it
+        shell: bash
+        run: uv run --no-project python tools/package-program.py "$PANLINK_PROGRAM" ${{ matrix.name }} downloads
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: download-${{ matrix.name }}
+          path: downloads/*
+          if-no-files-found: error
+
+  panos:
+    # PCC compiles panlink for Panos, and panlink links itself. Then it is installed from each of the floppies and the zip on an
+    # emulated BBC Micro, and links programs there.
+    name: Floppies and zip for Panos
+    # Beebium's Linux package needs glibc 2.41, which is newer than ubuntu-24.04's
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v8.0.0
+        with:
+          version: "0.12.3"
+          enable-cache: false
+
+      - name: Build it
+        run: tools/build-panos.sh
+
+      - name: Make the floppies and the zip
+        run: uv run --locked python tools/make-panos-discs.py build/panos/panlink.rif downloads
+
+      - name: Install it from each on Panos, and use it
+        run: |
+          pids=
+          for kind in ssd adl zip; do
+            uv run --locked python tests/run-panos.py downloads/panlink-*-panos.$kind >build/test-$kind.txt 2>&1 &
+            pids="$pids $!"
+          done
+          status=0
+          for pid in $pids; do wait $pid || status=1; done
+          tail -n +1 build/test-*.txt
+          exit $status
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: download-panos
+          path: downloads/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: logs-panos
+          path: |
+            build/**/*.txt
+            build/**/*.transcript

@@ -1,0 +1,15 @@
+PANLINK is under the MIT License, below. The program also contains:
+
+- parts of the C library of PCC for Panos, by the same author, under the
+  BSD 2-Clause License, below;
+- parts of Acorn's C and Pascal libraries for Panos. They are copyright
+  Acorn Computers, and neither licence covers them.
+
+----------------------------------------------------------------------
+PANLINK
+
+@PANLINK@
+----------------------------------------------------------------------
+PCC FOR PANOS
+
+@PCC@

@@ -4,6 +4,8 @@ Programs with Acorn's own libraries are tested if there is a directory "acorn" b
 can't be in this repository. Its "libraries" has C.lib, Pas.lib, Panos.lib and f77.lib from a Panos disc, and "cases" has
 a directory for each program: *.aof, *.lib, out.rif from Acorn's linker, and in "libraries" the names of those of Acorn's
 that it needs, if they aren't C Pas Panos.
+
+The variable PANLINK_PROGRAM can name another build to test.
 """
 import os
 import random
@@ -15,7 +17,7 @@ import pytest
 
 TESTS_DIRPATH = Path(__file__).parent
 ACORN_DIRPATH = TESTS_DIRPATH.parent / "acorn"
-PROGRAM_FILEPATH = TESTS_DIRPATH.parent / "build" / "panlink-debug"
+PROGRAM_FILEPATH = Path(os.environ.get("PANLINK_PROGRAM", TESTS_DIRPATH.parent / "build" / "panlink-debug")).resolve()
 READONLY, PIC, SHARED, CODE, COMMON, NOINIT = 1, 2, 4, 8, 16, 64
 CODE_FLAGS = READONLY | PIC | SHARED | CODE
 CASE, DEFERRED = 2, 32

@@ -7,6 +7,8 @@
 typedef unsigned char byte;
 typedef unsigned int word;
 
+#define PANLINK_VERSION "0.1.0"
+
 #define MOST_MEMORY 0x1000000u		/* that the 32016 can address */
 #define MOST_ALIGNMENT 10		/* 1024 bytes */
 #define MOST_LINKS 0x40000		/* of a module: what a displacement in an instruction can reach is far less */
@@ -26,13 +28,11 @@ enum { REF_CONSTANT = 0, REF_AREA = 1, REF_ADDRESS = 3, REF_PROCEDURE = 4, REF_L
 /* kinds of a word in an image. 2 to 5 are the sections, too */
 enum { CONSTANT, PROCEDURE, PURE, READONLY, WRITEABLE, UNINITIALISED, DEFERRED_PROCEDURE, DEFERRED_DATA };
 
-/* A name in an object file: its length, and then its characters */
+/* A name: its length, and then its characters. There is only one of each, so that equal names are at the same address */
 typedef const byte *name_t;
 
 struct file {
 	const char *filename;
-	byte *data;
-	size_t length;
 	int library;
 	int used;
 };
@@ -46,14 +46,22 @@ struct area {
 	word offset;		/* in that */
 };
 
+/* Something that a module refers to. Its module's name may be empty */
+struct need {
+	name_t module, name;
+};
+
 struct module {
 	struct file *file;
-	word start, end;	/* its commands in the file: after the header, and after its end */
+	word start;		/* where its commands are in the file: after the header */
 	name_t name;
 	int flags;
 	int loaded;
 	int area_count;
 	struct area *areas;	/* the first is areas[0], for tag 1 */
+	int need_count;
+	struct need *needs;
+	word relocations;	/* how many there are */
 	int code;		/* the index of its code area, or -1 */
 	int low, high;		/* the first link, and the one after the last. Those from -4 to -1 are reserved */
 	int number;		/* its first entry in the module table, from 1 */
@@ -83,11 +91,6 @@ struct block {
 	struct block *next;
 };
 
-struct reader {
-	const struct file *file;
-	word at, end;
-};
-
 /* A link, or a double word to relocate */
 struct reference {
 	int mode;
@@ -99,23 +102,22 @@ struct reference {
 /* What a word of the image is */
 struct value {
 	int kind;
-	word word;		/* with deferred names, where they are, once those are in the image */
+	word word;
 	name_t module, name;
 };
 
-/* plaof.c: reading object files */
-int rd_byte(struct reader *);
-word rd_word(struct reader *);
-word rd_disp(struct reader *);
-int rd_signed(struct reader *);
-name_t rd_name(struct reader *);
-const byte *rd_bytes(struct reader *, word *length);
-void rd_reference(struct reader *, struct reference *);
-void rd_open(struct reader *, const struct module *);
-int rd_symbol(struct reader *, struct symbol *);	/* returns the type with its flags */
-void rd_skip(struct reader *, int command);		/* one that the caller has no use for */
-void rd_bad(const struct reader *, const char *why);
-void add_file(struct file *);
+/* plaof.c: reading object files. One is open at a time */
+int rd_byte(void);
+word rd_disp(void);
+int rd_signed(void);
+void rd_into(byte *, word length);
+void rd_reference(struct reference *);
+void rd_sb(struct reference *);		/* its mode may be any number */
+void rd_skip(int command);		/* one that the caller has no use for */
+void rd_bad(const char *why);
+void rd_open(const struct module *);	/* to read its commands */
+void rd_close(void);
+void add_file(struct file *);		/* notes what is in all its modules */
 
 /* pllink.c: which modules are in the program, and where */
 extern struct module *modules;
@@ -126,26 +128,31 @@ extern word link_count;
 extern int module_count;		/* entries in the module table */
 void add_symbol(const struct symbol *);
 void add_module(struct module *);
+int is_new_need(const struct module *, name_t module, name_t name);
 void link_all(void);
-extern struct symbol *symbols[];	/* by hash */
 #define HASHES 1024
+extern struct symbol *symbols[HASHES];
+name_t intern(const byte *);		/* the one copy of a name */
 void evaluate(struct module *, const struct reference *, struct value *);
-struct area *area_of(const struct module *, const struct reader *, int tag);
+struct area *area_of(const struct module *, int tag);
 word descriptor(const struct module *, word offset);
 void check_procedure(const struct module *, word offset, name_t);
 
-/* plrif.c: writing the image */
-byte *make_image(size_t *length);
+/* plrif.c: making the image, and then writing it. The first finds what is wrong with the program */
+void make_image(void);
+void write_image(void *stream);		/* a FILE */
 
 /* plmap.c */
 void write_map(void *stream);		/* a FILE */
 
-/* plmain.c: messages and memory */
+/* plrun.c: messages, memory, and all of it together */
 extern int errors;
-void *get_memory(size_t);
+void *get_memory(size_t);		/* cleared, and never given back */
+void *grow(void *list, word count, word *room, size_t size);	/* room for one more in a list */
 void fatal(const char *format, ...);
 void error(const char *format, ...);
 void warning(const char *format, ...);
 const char *text(name_t);		/* for a message: there are four buffers */
+int link_files(struct file *files[], int count, const char *output, const char *map);	/* map may be NULL. Returns errors */
 
 #endif

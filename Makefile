@@ -9,7 +9,7 @@ build/panlink: core/*.c core/pl.h
 # With checks of memory and arithmetic, for the tests
 build/panlink-debug: core/*.c core/pl.h
 	mkdir -p build
-	$(CC) $(WARNINGS) -O1 -g -fsanitize=address,undefined -o $@ core/*.c
+	$(CC) $(WARNINGS) -O1 -g -DPIECE=0 -fsanitize=address,undefined -o $@ core/*.c
 
 test: build/panlink build/panlink-debug
 	uv run --no-project --with pytest python -m pytest -q tests

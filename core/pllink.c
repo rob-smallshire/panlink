@@ -19,14 +19,63 @@ static int lower(int c)
 	return c >= 'A' && c <= 'Z' ? c + 32 : c;
 }
 
-static int hash(name_t name)
+struct known {
+	struct known *next;
+	name_t name;		/* which comes after this */
+	int hash;
+	const struct module *user;	/* the last with a reference to it, */
+	name_t used_of;			/* and which module of that name it had */
+};
+static struct known *known_names[HASHES];
+
+/*
+ * The same for capital letters and small ones. Every second character is enough, with the last among them, as names differ there most.
+ * A shift and two additions are quicker than a multiplication on the 32016.
+ */
+static int hash_of(const byte *name)
 {
-	word h = 0;
+	word h = *name;
 	int i;
 
-	for (i = 1; i <= name[0]; i++)
-		h = h * 31 + lower(name[i]);
-	return h % HASHES;
+	for (i = *name; i > 0; i -= 2)
+		h = (h << 2) + h + (name[i] | 32);
+	return (h ^ h >> 10) & (HASHES - 1);
+}
+
+static int hash(name_t name)
+{
+	return ((const struct known *)name - 1)->hash;
+}
+
+name_t intern(const byte *name)
+{
+	int h = hash_of(name), length = name[0] + 1;
+	struct known *k;
+	byte *copy;
+
+	for (k = known_names[h]; k; k = k->next)
+		if (k->name[0] == name[0] && memcmp(k->name, name, length) == 0)
+			return k->name;
+	k = get_memory(sizeof *k + length);
+	copy = (byte *)(k + 1);
+	memcpy(copy, name, length);
+	k->name = copy;
+	k->hash = h;
+	k->next = known_names[h];
+	known_names[h] = k;
+	return copy;
+}
+
+/* Most references are to what the same module refers to elsewhere too. This needn't find all of those */
+int is_new_need(const struct module *m, name_t module, name_t name)
+{
+	struct known *k = (struct known *)name - 1;
+
+	if (k->user == m && k->used_of == module)
+		return 0;
+	k->user = m;
+	k->used_of = module;
+	return 1;
 }
 
 /* Capital letters are the same as small ones, unless either module says that they aren't */
@@ -34,10 +83,10 @@ static int same_name(name_t a, name_t b, int exact)
 {
 	int i;
 
-	if (a[0] != b[0])
+	if (a == b)
+		return 1;
+	if (exact || a[0] != b[0])
 		return 0;
-	if (exact)
-		return memcmp(a, b, a[0] + 1) == 0;
 	for (i = 1; i <= a[0]; i++)
 		if (lower(a[i]) != lower(b[i]))
 			return 0;
@@ -125,7 +174,7 @@ static void check_ambiguous(const struct module *from, name_t module, name_t nam
 /* ---- Which modules ---- */
 
 static struct module **waiting;		/* those whose references haven't been followed */
-static int waiting_count;
+static word waiting_count, waiting_room;
 
 static void load(struct module *m)
 {
@@ -133,6 +182,7 @@ static void load(struct module *m)
 		return;
 	m->loaded = 1;
 	m->file->used = 1;
+	waiting = grow(waiting, waiting_count, &waiting_room, sizeof *waiting);
 	waiting[waiting_count++] = m;
 }
 
@@ -166,56 +216,21 @@ static void need_common(const struct area *wanted)
 
 static void follow(struct module *m)
 {
-	struct reader r;
-	struct reference ref;
-	int command, i, n;
+	int i;
 
-	m->low = m->high = 0;
 	for (i = 0; i < m->area_count; i++)
 		if ((m->areas[i].flags & (AREA_COMMON | AREA_COMDEF)) == AREA_COMMON)
 			need_common(&m->areas[i]);
-	rd_open(&r, m);
-	while ((command = rd_byte(&r)) != AOF_END) {
-		if (command == AOF_LINK || command == AOF_RELOCATE) {
-			if (command == AOF_LINK) {
-				n = rd_signed(&r);
-				if (n >= -4 && n < 0)
-					rd_bad(&r, "a reserved link is used");
-				if (n < -MOST_LINKS || n >= MOST_LINKS)
-					rd_bad(&r, "a link's number is too large");
-				if (n < m->low)
-					m->low = n;
-				if (n >= m->high)
-					m->high = n + 1;
-			}
-			rd_reference(&r, &ref);
-			if (ref.name)
-				need(m, ref.module, ref.name);
-		} else if (command == AOF_SB) {
-			struct reader sb = r;
-
-			if (rd_byte(&sb) == REF_ADDRESS) {
-				rd_signed(&sb);
-				ref.module = rd_name(&sb);
-				need(m, ref.module, rd_name(&sb));
-			}
-			rd_skip(&r, command);
-		} else
-			rd_skip(&r, command);
-	}
+	for (i = 0; i < m->need_count; i++)
+		need(m, m->needs[i].module, m->needs[i].name);
 }
 
 static void choose_modules(void)
 {
 	static struct module nobody;
-	struct module *m;
 	struct symbol *s;
-	int count = 0;
 
-	for (m = modules; m; m = m->next)
-		count++;
-	waiting = get_memory(count * sizeof *waiting + 1);
-	if ((s = find(&nobody, NULL, (name_t)"\4$GO$")) == NULL)
+	if ((s = find(&nobody, NULL, intern((const byte *)"\4$GO$"))) == NULL)
 		fatal("no module says where the program starts. A C program needs C's library, and Pascal's");
 	entry_symbol = *s;
 	check_procedure(s->module, s->offset, NULL);
@@ -323,10 +338,10 @@ void link_all(void)
 
 /* ---- What a reference means ---- */
 
-struct area *area_of(const struct module *m, const struct reader *r, int tag)
+struct area *area_of(const struct module *m, int tag)
 {
 	if (tag < 1 || tag > m->area_count)
-		rd_bad(r, "there is no such area");
+		fatal("%s in %s uses area %d, and there is no such area", text(m->name), m->file->filename, tag);
 	return &m->areas[tag - 1];
 }
 
@@ -352,18 +367,16 @@ void evaluate(struct module *m, const struct reference *ref, struct value *v)
 {
 	const struct area *a;
 	struct symbol *s;
-	struct reader r;
 
-	rd_open(&r, m);
 	v->kind = CONSTANT;
 	v->word = ref->offset;
 	switch (ref->mode) {
 	case REF_AREA:
-		in_area(area_of(m, &r, ref->area), ref->offset, v);
+		in_area(area_of(m, ref->area), ref->offset, v);
 		break;
 	case REF_LENGTH:
 	case REF_AREA_END:
-		a = area_of(m, &r, ref->area);
+		a = area_of(m, ref->area);
 		if (ref->mode == REF_AREA_END)
 			in_area(a, ref->offset, v);
 		v->word += a->block->name ? a->block->size : a->size;
@@ -394,9 +407,7 @@ void evaluate(struct module *m, const struct reference *ref, struct value *v)
 			v->word = descriptor(s->module, s->offset);
 		} else if (s->type == SYM_ABSOLUTE)
 			v->word += s->offset;
-		else {
-			rd_open(&r, s->module);
-			in_area(area_of(s->module, &r, s->type == SYM_CODE ? s->module->code + 1 : s->area), s->offset + ref->offset, v);
-		}
+		else
+			in_area(area_of(s->module, s->type == SYM_CODE ? s->module->code + 1 : s->area), s->offset + ref->offset, v);
 	}
 }

@@ -1,0 +1,71 @@
+# Pushing a version tag, which `uv run bump-my-version bump` makes, runs all the tests. Only if they pass are the programs, which the
+# tests have made, published in a GitHub release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/test.yml
+
+  publish:
+    name: Publish the downloads
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: download-*
+          merge-multiple: true
+          path: downloads
+
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          for suffix in panos.ssd panos.adl panos.zip linux-x86_64.tar.gz linux-aarch64.tar.gz macos-universal.tar.gz \
+              windows-amd64.zip windows-arm64.zip; do
+            test -f "downloads/panlink-$version-$suffix"
+          done
+          (cd downloads && sha256sum -- * > SHA256SUMS)
+          cat > notes.md <<'EOT'
+          A linker for Acorn Panos, the operating system of Acorn's 32016 Second Processor for the BBC Micro. It makes the same
+          programs as Acorn's own, on Panos and on modern computers.
+
+          ## To run on Panos
+
+          It needs 1 MB of memory in the 32016. There is a choice of three, each with a `readme-txt`:
+
+          - `panos.ssd`: a DFS floppy, for any machine. Put it in drive 0 and type `dfs::0.install`.
+          - `panos.adl`: an ADFS floppy, for a 32016 of 8 or 10 MHz. Put it in drive 0 and type `adfs::4.$.install`.
+          - `panos.zip`: for an Econet file server. Unpack it there with an archiver that keeps RISC OS file types, such as
+            SparkFS, so that its `PanosLib` joins the one that is there.
+
+          Then `panlink hello` links the example.
+
+          ## To run on a modern computer
+
+          - `macos-universal`: macOS 11 and later, on Apple and Intel processors
+          - `linux-x86_64`, `linux-aarch64`: any Linux on a PC or a 64-bit ARM processor
+          - `windows-amd64`, `windows-arm64`: Windows
+
+          Each has one program that needs nothing else. They are not signed, so macOS and Windows may ask you to allow them. Programs
+          usually need Acorn's libraries too, which you copy from your Panos disc.
+
+          ## Notes
+
+          The versions for Panos are tested in emulation only, with Beebium: the zip on a hard disc, not on a file server. If you try
+          one on a real machine, please open an issue to say how it went. They contain parts of Acorn's C and Pascal libraries, copyright
+          Acorn Computers.
+          EOT
+          gh release create "$GITHUB_REF_NAME" downloads/* --verify-tag --title "panlink $version" --notes-file notes.md

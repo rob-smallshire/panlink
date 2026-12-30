@@ -1,0 +1,59 @@
+# The tools which test panlink, and build it for Panos. panlink itself needs only a C compiler: see the Makefile.
+
+[project]
+name = "panlink"
+version = "0.1.0"
+description = "A linker for Acorn Panos on the NS32016"
+requires-python = ">=3.12"
+dependencies = [
+    # The emulated BBC Micro with a 32016 second processor
+    "beebium[console,imaging]==0.30.0",
+    # It has the BBC Micro's ROMs, and a hard disc with Panos and Acorn's linker and libraries
+    "beebium-server==0.30.0",
+    # Panos's floppies, and the zip for a file server
+    "oaknut-disc>=16.1",
+    "oaknut-zip>=16.1",
+    # For the example
+    "panasm==0.7.0",
+]
+
+[dependency-groups]
+dev = [
+    "bump-my-version>=1.0",
+]
+
+[tool.uv]
+package = false
+# Beebium's server for Linux needs glibc 2.41
+required-environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
+# Name the index, so that nobody's own setting gets into uv.lock
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true
+
+# Releasing: `uv run bump-my-version bump patch|minor|major` edits the version, relocks, commits and tags v<version>. Pushing the
+# tag runs .github/workflows/release.yml.
+[tool.bumpversion]
+current_version = "0.1.0"
+commit = true
+tag = true
+tag_name = "v{new_version}"
+message = "Bump panlink to {new_version}"
+pre_commit_hooks = ["uv lock", "git add uv.lock"]
+
+[[tool.bumpversion.files]]
+filename = "pyproject.toml"
+# Anchored, to match [project]'s version and not current_version above, which bumps itself.
+regex = true
+search = '^version = "{current_version}"'
+replace = 'version = "{new_version}"'
+
+[[tool.bumpversion.files]]
+filename = "core/pl.h"
+search = 'PANLINK_VERSION "{current_version}"'
+replace = 'PANLINK_VERSION "{new_version}"'
