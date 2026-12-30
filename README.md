@@ -53,15 +53,7 @@ A library is looked for as you name it, then with the variable `Link$Lib` that P
 `Link$Lib_List`, which is `Panos`, are always searched, after yours.
 
 The commands are those of Acorn's `link`, without some of its options: `-force`, `-absolute`, `-base`, `-shortmap`, `-notranslib` and
-`-noliblist`. `-biglink` is accepted and does nothing, as it isn't needed. These are the times on a 6 MHz 32016 with 1 MB and a hard
-disc, in seconds, emulated by Beebium. Neither has been timed on a real machine.
-
-| Program | Size | Acorn's `link` | `panlink` |
-|---|---|---|---|
-| a few lines of C, with PCC's library | 36 KB | 23 | 22 |
-| PCC's preprocessor | 81 KB | 31 | 30 |
-| MicroPython, core | 294 KB | 101 with `-biglink` | 62 |
-| MicroPython, with more modules | 453 KB | 155 with `-biglink` | 81 |
+`-noliblist`. `-biglink` is accepted and does nothing, as it isn't needed.
 
 ## Use on a modern computer
 
@@ -77,6 +69,32 @@ Acorn's libraries are not here, as they are Acorn's. Copy them from the director
 program needs `C-lib`, `Pas-lib` and `Panos-lib`, and one compiled by
 [PCC](https://github.com/rob-smallshire/panos-pcc-ns32k) needs PCC's library before them. On a
 modern computer, panlink never adds a library by itself.
+
+## Compared with Acorn's linker
+
+Both make the same programs, byte for byte, in every case below. These are the times in seconds to link them on a 6 MHz 32016 with 1 MB
+and a hard disc, from typing the command to the next prompt:
+
+| Program | Size | Acorn's `link` 1.12 | panlink | |
+|---|---|---|---|---|
+| a small program in Pascal | 24 KB | 13.7 | 13.3 | 3% less |
+| a small program in FORTRAN | 13 KB | 17.7 | 15.2 | 14% less |
+| a small program in C, with PCC's library | 36 KB | 22.9 | 21.5 | 6% less |
+| PCC's preprocessor | 81 KB | 30.7 | 30.1 | 2% less |
+| MicroPython's core | 294 KB | 100.8, with `-biglink` | 61.6 | 39% less |
+| MicroPython with more modules | 453 KB | 154.7, with `-biglink` | 81.4 | 47% less |
+
+About six seconds of each go to loading the linker, which is 82 KB, and Acorn's 74 KB. The times are of a machine emulated by Beebium.
+Neither linker has been timed on a real one.
+
+| | Acorn's `link` 1.12 | panlink |
+|---|---|---|
+| Large programs | need `-biglink` from about 300 KB | no option needed |
+| A program with a procedure of the same name as one in a library | refused, if a third module uses it | the program's is used, with a warning |
+| The same name with other capitals, in objects where capitals matter | may not be found | found |
+| Libraries in `PanosLib` | `Link$Lib` must name each | found without that too |
+| Absolute programs, loading everything (`-force`) | yes | no |
+| Runs on | Panos | Panos, Linux, macOS, Windows |
 
 ## Differences from Acorn's linker
 
