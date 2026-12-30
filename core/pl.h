@@ -7,7 +7,7 @@
 typedef unsigned char byte;
 typedef unsigned int word;
 
-#define PANLINK_VERSION "0.1.0"
+#define PANLINK_VERSION "0.2.0"
 
 #define MOST_MEMORY 0x1000000u		/* that the 32016 can address */
 #define MOST_ALIGNMENT 10		/* 1024 bytes */
